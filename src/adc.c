@@ -68,6 +68,15 @@ uint32_t adc_mv(unsigned ch, unsigned n)
     return adc_raw(ch, n) * adc_vref_mv / (4096u * n);
 }
 
+/* The reference is VDD, which differs from meter to meter (4.99 V on one, not the stock 4.94 V): derive the
+   full scale from the 2.5 V reference. Implausible readings (outside 4.5 .. 5.5 V) keep the last value. */
+#define REF_MV 2495                             /* as UREF_25 in ct/ported/config.h */
+void adc_vref_update(uint32_t ref_raw)
+{
+    if (ref_raw >= REF_MV * 4096u / 5500 && ref_raw <= REF_MV * 4096u / 4500)
+        adc_vref_mv = (uint16_t)(REF_MV * 4096u / ref_raw);
+}
+
 uint32_t battery_mv(void)
 {
     return 2 * adc_mv(ADC_CH_BAT, 8);
