@@ -794,7 +794,16 @@ else:
     print('SKIP LCD init vs stock (no stock boot log)')
 check('panel: sleep out, 16-bit colour, display on', [0x11] in init and [0x3A, 0x05] in init and [0x29] in init)
 
-run_ms(200)
+run_ms(300)
+bd.lcd.png(os.path.join(OUTDIR, 'screen_splash.png'))
+check('boot logo: white cat, fork name below', bd.lcd.count(0xFFFF, 0, 94) > 2500 and bd.lcd.count(0xB47F, 95, 112) > 200,
+      (bd.lcd.count(0xFFFF, 0, 94), bd.lcd.count(0xB47F, 95, 112)))
+for _ in range(40):                                     # logo over: start screen
+    if bd.lcd.count(0xFFFF, 0, 40) == 0 and bd.lcd.count(0xB47F, 0, 26) > 100:
+        break
+    run_ms(50)
+check('boot logo gives way to the start screen', bd.lcd.count(0xB47F, 0, 26) > 100, bd.ms)
+run_ms(100)
 check('no key event while TEST is still held from power-on', bd.pin('B', 3) == 0 and 'key' not in uart_text())
 bd.set_in('C', 13, 1)
 run_ms(200)
@@ -1023,10 +1032,11 @@ def key_zener():
     bd.set_in('F', 7, 0); run_ms(100); bd.set_in('F', 7, 1); run_ms(400)
 
 
-def curve():
+def curve(second=False):
     uart_text(); send(b'#V\n'); run_ms(900)
     s = uart_text()
-    pts = [tuple(int(x) for x in l.split()[1:3]) for l in s.splitlines() if l.startswith('#V ') and 'end' not in l]
+    pts = [tuple(int(x) for x in l.split()[1:3]) for l in s.splitlines() if l.startswith('#V2 ' if second else '#V ')
+           and 'end' not in l and 'ref' not in l]
     end = [l for l in s.splitlines() if l.startswith('#V end')]
     return pts, int(end[0].split('=')[1].split()[0]) if end else None
 
@@ -1066,6 +1076,7 @@ def curve_tests():
               len(err) >= 5 and max(err) <= 8, (err, pts))
         want = vth + math.sqrt(2 * 250e-6 / K)
         check(f'curve {name}: Vgs at 250 uA = {v250} mV, model {want * 1000:.0f}', v250 and abs(v250 - want * 1000) <= 10)
+        check(f'curve {name}: V_th on the result screen is the same: {r[2:3]}', len(r) > 2 and r[2] == 'Vth %d.%03dV' % divmod(v250 or 0, 1000))
         tag = name.split()[0].strip(',')
         bd.lcd.png(os.path.join(OUTDIR, f'screen_fet_{tag}.png'))
         check('curve: gate left discharged, probes shorted again', bd.pin('B', 3) == 0 and max(bd.v_nodes) < 0.05, bd.v_nodes)
@@ -1085,8 +1096,70 @@ def curve_tests():
     check('battery icon still updated after Zener mode', n_red == 0 and bd.lcd.count(0xF800, 4, 18) > 20)
     bd.adc[8] = 1673
     run_ms(2500)
-    out, _ = measure({}, devs=[('PMOS', 2, 0, 1, {'vth': 1.5})], caps={(2, 1): 1e-9, (2, 0): 200e-12})
-    check('P-MOSFET: no curve', curve()[0] == [])
+    # p-channel: mirrored; checked against the same model
+    out, _ = measure({}, devs=[('PMOS', 2, 0, 1, {'vth': 1.5, 'K': 0.4})], caps={(2, 1): 1e-9, (2, 0): 200e-12})
+    r = result(out)
+    pts, v250 = curve()
+    err = [min((abs(dv) for dv in range(-60, 61) if model_id((v + dv - 1) / 1000, 1.5, 0.4) <= i
+                <= model_id((v + dv + 1) / 1000, 1.5, 0.4)), default=99) for v, i in pts if 100 < i < 6000]
+    want = 1500 + 1000 * math.sqrt(2 * 250e-6 / 0.4)
+    check(f'P-MOSFET curve: {len(pts)} points, worst {max(err, default=99)} mV, -Vgs(250 uA) = {v250} (model {want:.0f}), {r[2:3]}',
+          len(err) >= 5 and max(err) <= 8 and abs(v250 - want) <= 10 and r[2:3] == ['Vth -%d.%03dV' % divmod(v250, 1000)], (r, pts))
+    key_zener()
+    bd.lcd.png(os.path.join(OUTDIR, 'screen_curve_pmos.png'))
+    check('P-MOSFET curve drawn', 'zener mode' not in uart_text() and bd.lcd.count(0xFFFF, 17, 93) > 100)
+
+    # reference: hold ZENER on the curve screen, then compare the next part
+    def hold_zener():
+        bd.set_in('F', 7, 0); run_ms(2300); bd.set_in('F', 7, 1); run_ms(400)
+        return uart_text()
+
+    def nmos(vth):
+        out, _ = measure({}, devs=[('NMOS', 0, 1, 2, {'vth': vth})], caps={(0, 2): 1e-9, (0, 1): 200e-12})
+        key_zener()
+        return bd.lcd.count(0xB47F, 17, 93)
+    check('reference: first curve alone', nmos(2.0) == 0)
+    s1 = hold_zener()
+    check('ZENER held on the curve: reference saved, no settings', '#V reference saved' in s1 and 'settings' not in s1, s1)
+    n = nmos(2.1)
+    bd.lcd.png(os.path.join(OUTDIR, 'screen_curve_ref.png'))
+    check('next MOSFET: reference drawn in the accent colour', n > 60, n)
+    uart_text()
+    measure({}, devs=[('D', 0, 1)]); key_zener()
+    check('a diode is not compared with a MOSFET reference', bd.lcd.count(0xB47F, 17, 93) == 0)
+    check('back to a MOSFET: reference still there', nmos(2.1) > 60)   # an identical one would hide it
+    hold_zener()
+    s1 = hold_zener()
+    check('ZENER held twice: new reference, then off', '#V reference off' in s1 and nmos(2.1) == 0, s1)
+
+    # diodes: the 1N4148-like model and a Schottky (Is as fitted to an SBL2045CT: 0.197 V at 7 mA)
+    def vd(i, Is, n):
+        return 1000 * n * Devices.VT * math.log(1 + i * 1e-6 / Is)
+    sch = {'Is': 3.6e-6, 'n': 1.0}
+    for name, devs, Is, n_, want_r, second in (
+            ('silicon', [('D', 0, 2)], 2.68e-9, 1.84, 'Diode', False),
+            ('Schottky, common cathode', [('D', 0, 1, None, sch), ('D', 2, 1, None, {'Is': 4.6e-6, 'n': 1.0})], 3.6e-6, 1.0, 'Diodes x2', True),
+            ('common anode', [('D', 1, 0), ('D', 1, 2)], 2.68e-9, 1.84, 'Diodes x2', True),
+            ('two in series', [('D', 0, 1), ('D', 1, 2)], 2.68e-9, 1.84, 'Diodes x3', True),
+            ('LED', [('D', 0, 1, None, {'Is': 1e-18, 'n': 2.0})], 1e-18, 2.0, 'Diode', False)):
+        out, _ = measure({}, devs=devs)
+        r = result(out)
+        tag = name.split()[0].strip(',').lower() + ('_ser' if 'series' in name else '')
+        bd.lcd.png(os.path.join(OUTDIR, f'screen_d_{tag}.png'))
+        pts, v1 = curve()
+        pts2, _ = curve(second=True)
+        worst = max((abs(v - vd(i, Is, n_)) for v, i in pts), default=999)
+        check(f'diode curve {name}: {len(pts)}+{len(pts2)} points to {pts[-1][1] if pts else 0} uA, worst {worst:.1f} mV',
+              r[:1] == [want_r] and len(pts) == 64 and worst <= 12 and pts[-1][1] > 2000 and (len(pts2) == 64) == second, (r, pts))
+        key_zener()
+        bd.lcd.png(os.path.join(OUTDIR, f'screen_dcurve_{tag}.png'))
+        check(f'diode curve {name}: drawn' + (', both diodes' if second else ''), bd.lcd.count(0xFFFF, 17, 93) > 60
+              and 'zener mode' not in uart_text())
+    out, _ = measure({}, devs=[('D', 1, 0), ('D', 0, 1)])
+    bd.lcd.png(os.path.join(OUTDIR, 'screen_d_anti.png'))
+    check('anti-parallel pair: curves of both', len(curve()[0]) == 64 and len(curve(True)[0]) == 64)
+    out, _ = measure({}, devs=[('NPN', 1, 0, 2)])
+    check('BJT: no curve', curve()[0] == [])
     out, _ = measure({(0, 1): 1000})
     check('resistor after a MOSFET: no stale curve', curve()[0] == [])
     # full scale follows the reference: 4.99 V as seen on a meter (REF 2047)

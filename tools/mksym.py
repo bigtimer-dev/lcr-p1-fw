@@ -76,6 +76,35 @@ def zener():
     return im
 
 
+def dual(left, right):
+    """two diodes with a common lead at the bottom; left/right: +1 = the diode points right, -1 = left"""
+    im, d = new()
+    hline(d, 0, 47, M)
+    for x0, way in ((5, left), (30, right)):
+        x1 = x0 + 12
+        d.rectangle([x0, M - 1, x1, M], fill=0)
+        tip, base = (x1 - 1, x0) if way > 0 else (x0 + 1, x1)
+        d.polygon([(base, M - 7), (base, M + 6), (tip, M)], fill=1)
+        d.line([(tip, M - 7), (tip, M + 6)], fill=1, width=2)
+    d.rectangle([21, M - 3, 26, M + 2], fill=1)             # node
+    vline(d, 24, M, H - 1)
+    return im
+
+
+def anti():
+    im, d = new()
+    hline(d, 0, 8, M)
+    hline(d, 39, 47, M)
+    vline(d, 8, M - 11, M + 10)
+    vline(d, 40, M - 11, M + 10)
+    for y, way in ((M - 11, 1), (M + 11, -1)):
+        hline(d, 8, 40, y)
+        tip, base = (30, 17) if way > 0 else (17, 30)
+        d.polygon([(base, y - 7), (base, y + 6), (tip, y)], fill=1)
+        d.line([(tip, y - 7), (tip, y + 6)], fill=1, width=2)
+    return im
+
+
 def arrow(d, tip, frm, size=6):
     """filled arrow head at tip, pointing away from frm"""
     (x1, y1), (x0, y0) = tip, frm
@@ -144,6 +173,7 @@ def jfet(n):
 
 # name, image, label positions (x, y of the digit's top-left, relative to the symbol)
 TWO = [(-10, M - 8), (W + 2, M - 8)]
+DUO = [(-10, M - 8), (W + 2, M - 8), (28, H - 15)]
 TRI = [(-10, M - 18), (38, -2), (38, H - 14)]
 SYMS = [
     ('RES', res(), TWO), ('CAP', cap(), TWO), ('IND', ind(), TWO), ('DIODE', diode(), TWO),
@@ -152,6 +182,7 @@ SYMS = [
     ('NMOS_DEP', mos(True, True), TRI), ('PMOS_DEP', mos(False, True), TRI),
     ('NJFET', jfet(True), TRI), ('PJFET', jfet(False), TRI),
     ('ZENER', zener(), TWO),
+    ('DUAL_CC', dual(1, -1), DUO), ('DUAL_CA', dual(-1, 1), DUO), ('DUAL_SER', dual(1, 1), DUO), ('DUAL_ANTI', anti(), TWO),
 ]
 
 

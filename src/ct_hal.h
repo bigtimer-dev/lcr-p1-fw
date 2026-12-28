@@ -44,7 +44,7 @@ uint32_t ct_cap_charge(uint8_t channel, uint8_t ddr, uint16_t max_ovf);
 uint32_t ct_ind_charge(uint8_t channel, uint8_t pin1, uint8_t arm_us, uint16_t max_ovf);
 /* gate charge pulses via Rh of probe id (0..2), length in 48 MHz ticks */
 void ct_pulse_init(void);
-void ct_gate_pulse(uint8_t id, uint16_t ticks);
+void ct_gate_pulse(uint8_t id, int high, uint16_t ticks);
 void ct_pulse_end(void);
 void MilliSleep(uint16_t ms);
 #ifdef CT_DEBUG

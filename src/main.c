@@ -11,13 +11,15 @@
 #include "measure.h"
 #include "adjust.h"
 #include "curve.h"
+#include "cat.h"
 #include "ir.h"
 #include "sym.h"
 #include "board.h"
 #include "lcd.h"
 #include "uart.h"
 
-#define VERSION   "1.2-fet"
+#define VERSION   "1.3"
+#define FORK      "neutrin0ton fork"
 #define IDLE_OFF_MS (nv_off_min() * 60000u)   /* 1, 3 (default), 10 or 30 min: hold ZENER 2 s */
 #define LOWBAT_MV 3300          /* as stock: switch off at or below this */
 
@@ -73,10 +75,35 @@ static void header(void)
     no_header = 0;
     lcd_fill(0, 0, LCD_W, LCD_H, C_BLACK);
     lcd_text((LCD_W - lcd_text_width("LCR-P1", &font24)) / 2, 2, "LCR-P1", &font24, C_ACCENT, C_BLACK);
-    lcd_text((LCD_W - lcd_text_width("open fw " VERSION, &font16)) / 2, 26, "open fw " VERSION, &font16,
-             C_LABEL, C_BLACK);
+    lcd_text((LCD_W - lcd_text_width(FORK, &font16)) / 2, 26, FORK, &font16, C_LABEL, C_BLACK);
     lcd_fill(4, 44, LCD_W - 8, 1, C_DIM);
     bat_icon();
+}
+
+/* boot logo for 1.2 s; TEST (released since power-on, then pressed) skips it */
+static void splash(void)
+{
+    enum { S = 3 };
+    lcd_fill(0, 0, LCD_W, LCD_H, C_BLACK);
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++) {
+            int n = 0;
+            while (x + n < 32 && cat_bits[y] << (x + n) >> 31)
+                n++;
+            if (n)
+                lcd_fill((LCD_W - 32 * S) / 2 + x * S, y * S, n * S, S, C_WHITE), x += n;
+        }
+    lcd_text((LCD_W - lcd_text_width(FORK, &font16)) / 2, 95, FORK, &font16, C_ACCENT, C_BLACK);
+    lcd_text((LCD_W - lcd_text_width("LCR-P1 v" VERSION, &font16)) / 2, 112, "LCR-P1 v" VERSION, &font16, C_LABEL, C_BLACK);
+    int released = 0;
+    for (uint32_t t0 = g_ms; g_ms - t0 < 1200;) {
+        delay_ms(10);
+        beep_poll();
+        if (!key_test_down())
+            released = 1;
+        else if (released)
+            break;
+    }
 }
 
 static const struct { const char *name; uint8_t ch; uint8_t mul; } adc_rows[] = {
@@ -407,7 +434,7 @@ static void show_result(int found, uint32_t ms)
         for (int i = 0; i < r->n; i++)
             uprintf("#R   %s\r\n", r->line[i]);
         int two = r->sym <= SYM_DIODE;
-        sym_screen(r->title, r->sym, r->pins, two ? 2 : 3);
+        sym_screen(r->title, r->sym, r->pins, two || r->sym == SYM_DUAL_ANTI ? 2 : 3);
         int y = 66, i = r->first;
         if (two && i < r->n) {                          /* main value large: "C 4.7uF", "A1 K2 0.65V" */
             const char *t = r->line[i], *val = t;
@@ -425,8 +452,7 @@ static void show_result(int found, uint32_t ms)
         }
         for (; i < r->n && y <= LCD_H - 16; i++, y += 16)
             lcd_text(4, y, r->line[i], &font16, C_WHITE, C_BLACK);
-        const struct cpoint *p;
-        if (curve_points(&p))
+        if (curve_kind())
             lcd_text(4, 112, "ZENER: curve", &font16, C_LABEL, C_BLACK);
         return;
     }
@@ -468,71 +494,132 @@ static void show_result(int found, uint32_t ms)
     lcd_text(4, 112, line, &font16, C_DIM, C_BLACK);
 }
 
-/* transfer curve of the MOSFET just tested: Id 0..7.5 mA (10 pixels per mA) over the part of Vgs where the
-   current rises; below it Vgs at 250 uA, where data sheets specify V_GS(th) */
-static void curve_screen(void)
+/* curve screen: 0..7.5 mA (10 pixels per mA) over the part of the voltage where the current rises (diodes:
+   from 0 V, at least to 1 V, so that Schottky and silicon differ at a glance). White: this part, purple:
+   the second diode or the stored reference. */
+enum { CX = 18, CW = 106, CY = 92, CH = 75 };
+
+static void curve_trace(const struct cpoint *p, int n, int lo, int span, uint16_t c)
 {
-    enum { X0 = 18, W = 106, Y0 = 92, H = 75 };
-    const struct cpoint *p;
-    char b[17];
-    int n = curve_points(&p), a = 0, e = 0;
-    lcd_fill(0, 0, LCD_W, LCD_H, C_BLACK);
-    no_header = 1;
-    while (a < n - 1 && p[a].ua < 100)
-        a++;
-    while (e < n - 1 && p[e].ua < p[n - 1].ua * 95u / 100)
-        e++;
-    int lo = p[a].mv > 200 ? (p[a].mv - 100) / 100 * 100 : 0, hi = (p[e].mv + 149) / 100 * 100;
-    if (hi - lo < 400)
-        hi = lo + 400;
-    int span = hi - lo, grid = span <= 600 ? 100 : span <= 1500 ? 200 : 500;
-    lcd_text(0, 0, "mA", &font16, C_LABEL, C_BLACK);
-    lcd_text(40, 0, "Id(Vgs)", &font16, C_ACCENT, C_BLACK);
-    for (int v = (lo + grid - 1) / grid * grid; v <= hi; v += grid)
-        lcd_fill(X0 + (v - lo) * (W - 1) / span, Y0 - H, 1, H, C_DIM);
-    for (int ma = 2; ma <= 6; ma += 2) {
-        lcd_fill(X0, Y0 - 10 * ma, W, 1, C_DIM);
-        fmt(b, sizeof b, "%d", ma);
-        lcd_text(6, Y0 - 10 * ma - 8, b, &font16, C_LABEL, C_BLACK);
-    }
-    lcd_fill(X0, Y0 - H, 1, H + 1, C_LABEL);
-    lcd_fill(X0, Y0, W, 1, C_LABEL);
     int prev = -1;
-    for (int x = 0, i = 0; x < W; x++) {
-        int v = lo + x * span / (W - 1);
+    for (int x = 0, i = 0; x < CW; x++) {
+        int v = lo + x * span / (CW - 1);
         while (i < n - 1 && p[i + 1].mv < v)
             i++;
         if (v < p[0].mv || i >= n - 1)
             continue;
         int dv = p[i + 1].mv - p[i].mv, di = p[i + 1].ua - p[i].ua;
-        int y = Y0 - 1 - (p[i].ua + (dv ? di * (v - p[i].mv) / dv : 0)) / 100;
-        if (y < Y0 - H)
-            y = Y0 - H;
+        int y = CY - 1 - (p[i].ua + (dv ? di * (v - p[i].mv) / dv : 0)) / 100;
+        if (y < CY - CH)
+            y = CY - CH;
         if (prev < 0)
             prev = y;
         int top = y < prev ? y : prev, bot = y < prev ? prev : y;
-        lcd_fill(X0 + x, top, 2, bot - top + 2 > Y0 - top ? Y0 - top : bot - top + 2, C_WHITE);
+        lcd_fill(CX + x, top, 2, bot - top + 2 > CY - top ? CY - top : bot - top + 2, c);
         prev = y;
     }
-    fmt(b, sizeof b, "%u.%u", lo / 1000, lo % 1000 / 100);
-    lcd_text(X0 - 8, 95, b, &font16, C_LABEL, C_BLACK);
-    fmt(b, sizeof b, "%u.%uV", hi / 1000, hi % 1000 / 100);
-    lcd_text(LCD_W - lcd_text_width(b, &font16), 95, b, &font16, C_LABEL, C_BLACK);
-    unsigned v250 = curve_vgs_at(250);
-    if (v250) {
-        fmt(b, sizeof b, "250uA: %u.%02uV", v250 / 1000, v250 % 1000 / 10);
-        lcd_text(4, 112, b, &font16, C_ACCENT, C_BLACK);
-    }
+    int x = (p[n - 1].mv - lo) * (CW - 1) / span, y = CY - 1 - p[n - 1].ua / 100;    /* up to the last point */
+    if (prev >= 0 && x >= 0 && x < CW && y < prev)
+        lcd_fill(CX + x, y < CY - CH ? CY - CH : y, 2, prev - (y < CY - CH ? CY - CH : y) + 1, c);
 }
 
-/* serial #V: the curve as "#V <Vgs mV> <Id uA>" lines */
+/* the part of the voltage where the curve rises, widened into lo..hi */
+static void curve_range(const struct cpoint *p, int n, int *lo, int *hi)
+{
+    int a = 0, e = 0;
+    while (a < n - 1 && p[a].ua < 100)
+        a++;
+    while (e < n - 1 && p[e].ua < p[n - 1].ua * 95u / 100)
+        e++;
+    int l = p[a].mv > 200 ? (p[a].mv - 100) / 100 * 100 : 0, h = (p[e].mv + 149) / 100 * 100;
+    if (l < *lo)
+        *lo = l;
+    if (h > *hi)
+        *hi = h;
+}
+
+static void curve_screen(void)
+{
+    const struct cpoint *p, *q;
+    char b[24];
+    int kind = curve_kind(), n = curve_points(C_MAIN, &p);
+    int which = curve_points(C_REF, &q) ? C_REF : C_SECOND, m = curve_points(which, &q);
+    int lo = 60000, hi = 0;
+    if (!n)
+        return;
+    lcd_fill(0, 0, LCD_W, LCD_H, C_BLACK);
+    no_header = 1;
+    curve_range(p, n, &lo, &hi);
+    if (m)
+        curve_range(q, m, &lo, &hi);
+    if (kind == CURVE_DIODE)
+        lo = 0, hi = hi <= 1000 ? 1000 : (hi + 499) / 500 * 500;
+    if (hi - lo < 400)
+        hi = lo + 400;
+    int span = hi - lo, grid = span <= 600 ? 100 : span <= 1500 ? 200 : span <= 2500 ? 500 : 1000;
+    const char *title = kind == CURVE_NFET ? "Id(Vgs)" : "Id(-Vgs)";
+    if (kind == CURVE_DIODE) {
+        int vf = p[n - 1].mv;
+        title = vf < 450 ? "Schottky/Ge" : vf < 1000 ? "Silicon" : vf >= 1500 ? "LED" : "Diode";
+    }
+    lcd_text(0, 0, "mA", &font16, C_LABEL, C_BLACK);
+    lcd_text(32, 0, title, &font16, C_LABEL, C_BLACK);
+    for (int v = (lo + grid - 1) / grid * grid; v <= hi; v += grid)
+        lcd_fill(CX + (v - lo) * (CW - 1) / span, CY - CH, 1, CH, C_DIM);
+    for (int ma = 2; ma <= 6; ma += 2) {
+        lcd_fill(CX, CY - 10 * ma, CW, 1, C_DIM);
+        fmt(b, sizeof b, "%d", ma);
+        lcd_text(6, CY - 10 * ma - 8, b, &font16, C_LABEL, C_BLACK);
+    }
+    lcd_fill(CX, CY - CH, 1, CH + 1, C_LABEL);
+    lcd_fill(CX, CY, CW, 1, C_LABEL);
+    if (m)
+        curve_trace(q, m, lo, span, C_ACCENT);
+    curve_trace(p, n, lo, span, C_WHITE);
+    if (kind == CURVE_DIODE)                    /* the three measured points */
+        for (int i = 0; i < 3; i++) {
+            const struct cpoint *k = &curve_marks(C_MAIN)[i];
+            lcd_fill(CX + (k->mv - lo) * (CW - 1) / span - 1, CY - 3 - k->ua / 100, 5, 5, C_WHITE);
+        }
+    fmt(b, sizeof b, "%u.%u", lo / 1000, lo % 1000 / 100);
+    lcd_text(CX - 8, 95, b, &font16, C_LABEL, C_BLACK);
+    fmt(b, sizeof b, "%u.%uV", hi / 1000, hi % 1000 / 100);
+    lcd_text(LCD_W - lcd_text_width(b, &font16), 95, b, &font16, C_LABEL, C_BLACK);
+
+    unsigned v = curve_at(C_MAIN, curve_key_ua()), w = m ? curve_at(which, curve_key_ua()) : 0;
+    const char *at = kind == CURVE_DIODE ? "1mA" : "250uA";
+    if (!v)
+        return;
+    if (w && which == C_REF) {
+        int d = (int)v - (int)w;
+        fmt(b, sizeof b, "%u.%03uV %s%dmV", v / 1000, v % 1000, d > 0 ? "+" : "", d);
+    } else if (w)
+        fmt(b, sizeof b, "%u.%03uV %u.%03uV", v / 1000, v % 1000, w / 1000, w % 1000);
+    else
+        fmt(b, sizeof b, "%s:%s%u.%03uV", at, kind == CURVE_PFET ? "-" : " ", v / 1000, v % 1000);
+    lcd_text(0, 112, b, &font16, C_ACCENT, C_BLACK);
+}
+
+/* ZENER held on the curve screen: this part becomes the reference for the next ones (again: forget it) */
+static void curve_reference(void)
+{
+    int on = curve_ref_toggle();
+    lcd_fill(0, 112, LCD_W, 16, C_BLACK);
+    lcd_text(0, 112, on ? "reference saved" : "reference off", &font16, C_WHITE, C_BLACK);
+    uprintf("#V reference %s\r\n", on ? "saved" : "off");
+}
+
+/* serial #V: the curve as "#V <mV> <uA>" lines, the second diode as "#V2" */
 static void curve_print(void)
 {
     const struct cpoint *p;
-    int n = curve_points(&p);
+    int m = curve_points(C_SECOND, &p);
+    for (int i = 0; i < m; i++)
+        uprintf("#V2 %u %u\r\n", p[i].mv, p[i].ua);
+    int n = curve_points(C_MAIN, &p);
     for (int i = 0; i < n; i++)
         uprintf("#V %u %u\r\n", p[i].mv, p[i].ua);
-    uprintf("#V end %d points, Vgs(250uA)=%u mV\r\n", n, curve_vgs_at(250));
+    uprintf("#V end %d points, V(%uuA)=%u mV\r\n", n, curve_key_ua(), curve_at(C_MAIN, curve_key_ua()));
 }
 
 /* IR mode (slide switch): the screen shows the last decoded remote code */
@@ -593,18 +680,19 @@ int main(void)
 {
     board_init();
     uart_init();
-    uprintf("\r\nlcrp1-fw " VERSION "\r\n");
+    uprintf("\r\nlcrp1-fw " VERSION " " FORK "\r\n");
     lcd_init();
     int adc_ok = adc_init();
     uprintf("adc init %d\r\n", adc_ok);
     ct_hal_init();
     measure_init();
-    header();
     beep(40);
+    splash();
+    header();
 
     int relay_on = 0, page = 0, redraw = 1, low = 0, shown = 0, c_test = 0, cmd_len = 0;
     char cmd[12];
-    int curve_next = 0;                         /* a MOSFET result is shown: ZENER shows its curve */
+    int curve_next = 0;                         /* 1: result with a curve shown, ZENER draws it; 2: curve shown */
     int last_t = -1, last_z = -1, last_m = -1, last_r = -1;
     uint32_t last_s = ~0u, idle = g_ms;
     uint32_t raw[NROWS];
@@ -657,24 +745,27 @@ int main(void)
             uint32_t t0 = g_ms;
             int found = measure_run();
             show_result(found, g_ms - t0);
-            const struct cpoint *cp;
-            curve_next = curve_points(&cp) > 0;
+            curve_next = curve_kind() != CURVE_NONE;
             nv_autosave();                      /* CompOffset follows the cap measurements */
             redraw = 0, last_t = last_z = last_r = last_m = -2;     /* keep the result on screen */
             shown = 1;
             beep(found ? 60 : 20);
+        } else if (ev == KEY_ZENER_LONG && curve_next == 2) {
+            curve_reference();
+            beep(40);
         } else if (ev == KEY_ZENER_LONG) {
             settings();
             curve_next = 0;
             idle = g_ms;
             page = 0, redraw = 1, shown = 0;
             continue;
-        } else if (ev == KEY_ZENER && curve_next) {
+        } else if (ev == KEY_ZENER && curve_next == 1) {
             beep(20);
             curve_screen();                     /* ZENER once more: Zener mode as usual */
-            curve_next = 0;
+            curve_next = 2;
         } else if (ev == KEY_ZENER) {
             beep(20);
+            curve_next = 0;
             idle = zener_mode();
             page = 0, redraw = 1, shown = 0;
             continue;

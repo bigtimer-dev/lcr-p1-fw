@@ -138,10 +138,10 @@ int measure_run(void)
             prof("MeasureCap 2-1");
         }
     }
+    curve_run();                                /* MOSFET Id(Vgs), diode I(V); gives V_th at 250 uA */
+    prof("curve");
     describe(&result);                          /* may measure more (diode leakage): before the relay */
     prof("describe");
-    curve_run();                                /* n-channel enhancement MOSFET: Id(Vgs) */
-    prof("curve");
     R_DDR_set(0);
     R_PORT_set(0);
     ADC_PORT_set(0);
@@ -256,6 +256,17 @@ static void describe_diodes(struct mres *r)
         mv(v, sizeof v, Diodes[i].V_f);
         fmt(add(r), 17, "A%u K%u %s", Diodes[i].A + 1, Diodes[i].C + 1, v);
     }
+    uint8_t p, q;
+    int pair = diode_pair(&p, &q);
+    const Diode_Type *a = &Diodes[p], *b = &Diodes[q];
+    if (pair == PAIR_CC)                        /* left, right, common */
+        set_sym(r, SYM_DUAL_CC, a->A, b->A, a->C, 0);
+    else if (pair == PAIR_CA)
+        set_sym(r, SYM_DUAL_CA, a->C, b->C, a->A, 0);
+    else if (pair == PAIR_SERIES)
+        set_sym(r, SYM_DUAL_SER, a->A, b->C, a->C, 0);
+    else if (pair == PAIR_ANTI)
+        set_sym(r, SYM_DUAL_ANTI, a->A, a->C, 0, 0);
     if (Check.Diodes == 1) {
         Diode_Type *d = &Diodes[0];
         set_sym(r, SYM_DIODE, d->A, d->C, 0, 0);
@@ -312,9 +323,16 @@ static void describe_fet(struct mres *r)
     if (sym)
         set_sym(r, sym, Semi.A, Semi.B, Semi.C, 1);
     if (t & TYPE_ENHANCEMENT) {
-        if (Semi.U_2 != 0) {
+        /* V_th at 250 uA from the curve. Upstream's Semi.U_2 is V_gs where the drain passes half the supply
+           (about 3.5 mA), and far too high for small gates, which charge on during the ADC polls */
+        int32_t vth = curve_at(C_MAIN, 250);
+        if (!vth)
+            vth = Semi.U_2;
+        else if (!(t & TYPE_N_CHANNEL))
+            vth = -vth;
+        if (vth != 0) {
             char v[10];
-            mv(v, sizeof v, Semi.U_2);
+            mv(v, sizeof v, vth);
             fmt(add(r), 17, "Vth %s", v);
         }
         if (Semi.C_value)

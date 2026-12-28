@@ -1,4 +1,7 @@
-# LCR-P1 open firmware
+# LCR-P1 open firmware, neutrin0ton fork
+
+Fork of [bigtimer-dev/lcr-p1-fw](https://github.com/bigtimer-dev/lcr-p1-fw) (version 1.2) with curves for MOSFETs and
+diodes, comparison of parts and a cat at start-up. The text below is upstream's unless marked otherwise.
 
 Replacement firmware for the **FNIRSI LCR-P1** component tester, written from scratch. The plan is to bring
 the measurement algorithms of Markus Reschke's ComponentTester (the refined successor of Karl-Heinz
@@ -19,9 +22,9 @@ Version 1.2 runs on the meter and measures with ComponentTester's algorithms:
 |---|---|
 | resistors | 1 or 2 per test (checked on the meter from 10 Ω to 1 MΩ) |
 | capacitors | pF to mF, with **ESR** (from 10 nF) and leakage current |
-| diodes | forward voltage, anti-parallel pairs |
+| diodes | forward voltage, I(V) curve, dual diodes with their connection |
 | BJTs | NPN / PNP, pinout, hFE, Iceo |
-| FETs | pinout, gate threshold (Vth); n-channel enhancement MOSFETs: transfer curve Id(Vgs) up to about 7 mA |
+| FETs | pinout, gate threshold (Vth); enhancement MOSFETs: transfer curve Id(Vgs) up to about 7 mA |
 | inductors | from about 20 µH, when the coil is below 2 kΩ (shown with its resistance) |
 | IR remotes | mode switch on IR: NEC, Samsung32, Sony 12/15/20, RC5, Gree/Kelvinator AC |
 | Zener diodes | ZENER key: K-A-A socket, 0.1 to 33 V (boost open voltage ~37 V), ~5 mA |
@@ -40,7 +43,7 @@ charge and discharge).
 - **ZENER** (press and release): Zener screen for the K-A-A socket. **TEST** measures: the boost converter
   is switched on until the reading settles (up to 3 s), then off again; Vz is shown ("open" above 33 V,
   "short" below 0.1 V). ZENER goes back. On the meter: 5.1 V Zener 5.005 V, 12 V Zener 11.98 V.
-- **ZENER on an n-MOSFET result** ("ZENER: curve"): the transfer curve; ZENER again goes on to the Zener screen.
+- **ZENER on a result with "ZENER: curve"**: the curve of a MOSFET or diode, see [Curves](#curves-this-fork).
 - **ZENER held + TEST**: self-adjustment. Short all three probes and press TEST, then remove the short and
   press TEST. The values are stored in flash and survive firmware updates. ZENER cancels.
 - **ZENER held 2 s, then released** (no TEST in between): settings, auto power-off after 1, 3 (default),
@@ -62,16 +65,30 @@ timer delays are replaced by GPIO writes timed against the measured sampling ins
 small-ESR approximation (with 2 kΩ in series: 1913 Ω instead of 504 Ω). Low ESR readings agree with a
 DE-5000 at 10 kHz; near 0 Ω repeated readings vary by about 0.1 Ω.
 
-### MOSFET transfer curve
+### Curves (this fork)
 
-This fork adds Id(Vgs) of n-channel enhancement MOSFETs (`src/curve.c`). The gate is charged through its 470 kΩ
-resistor in pulses from 0.1 µs up; between the pulses it floats and gate and drain are read at rest. Id follows
-from the drop over the drain's 680 Ω resistor, so it ends at about 7 mA: the curve shows the region around the
-threshold, not the power range, and Vds falls along the 680 Ω load line. The bottom line gives Vgs at 250 µA, the
-current at which many data sheets specify V_GS(th). `#V` prints the points. Checked in the emulator only
-(30 pF to 3 nF gates, within a few mV of the model), **not on a meter yet**.
+**ZENER** on a result that offers it ("ZENER: curve") draws the curve (`src/curve.c`); ZENER again goes on to the
+Zener screen.
 
-The battery and Zener readings now use the ADC full scale derived from the 2.5 V reference instead of the fixed
+- **MOSFETs** (enhancement, n- and p-channel): Id(Vgs). The gate is charged through its 470 kΩ resistor in pulses
+  from 0.1 µs up; between the pulses it floats and gate and drain are read at rest. Id follows from the drop over
+  the drain's 680 Ω resistor, so it ends at about 7 mA: the curve shows the region around the threshold, not the
+  power range, and Vds falls along the 680 Ω load line. **Vth** on the result screen is Vgs at 250 µA from this
+  curve, the current at which many data sheets specify V_GS(th). (Upstream's value is Vgs where the drain passes
+  half the supply, about 3.5 mA.)
+- **Diodes**: I(V) from 0 V, both diodes of a dual one, with symbols for common cathode, common anode, series and
+  anti-parallel pairs. The squares are the three measured points (about 10 µA, 3 mA, 6 mA); the line between
+  them is calculated (V = a log I + b I + c). The title is a guess from the forward voltage: Schottky/Ge below
+  0.45 V, silicon below 1 V, LED from 1.5 V.
+- **Comparing parts**: hold ZENER 2 s on the curve screen to store the curve as reference; the next parts of the
+  same kind are drawn over it (reference in purple) with the difference in mV at 250 µA (diodes: 1 mA). Hold it
+  again on the same curve to forget it. The reference is lost at power-off.
+
+`#V` prints the points. Checked in the emulator against the device models. On a meter: n-channel curves of an
+IRLZ44N (1.63 V at 250 µA), an FS2KM-12 (3.01 V; Rds 5.04 Ω, data sheet 5.0 Ω typical) and a 10N65 class part (2.92 V).
+P-channel, diode curves and the comparison are **not checked on a meter yet**.
+
+The battery and Zener readings use the ADC full scale derived from the 2.5 V reference instead of the fixed
 4.94 V of the stock firmware.
 
 ### Inductors
@@ -103,7 +120,7 @@ USB serial, 115200 8N1. The meter logs events and the ADC once a second (`#A ...
 | `#T` | run a test (result as `#R` lines) |
 | `#J` | self-adjustment (`T` / `Z` over serial stand for TEST / ZENER) |
 | `#N` | print the adjustment values |
-| `#V` | MOSFET curve of the last test (`#V <Vgs mV> <Id µA>`) |
+| `#V` | curve of the last test (`#V <mV> <µA>`, second diode `#V2`) |
 | `#A` | ADC status page on/off (Zener mode logs `#Z <mV> <raw>`) |
 | `#?` | status line |
 | `#S<n>`, `#P<n>` | ADC sample time code for measurements / fast polls |

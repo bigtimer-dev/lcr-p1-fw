@@ -21,6 +21,10 @@ enum { SYM_NONE,
     SYM_NJFET,
     SYM_PJFET,
     SYM_ZENER,
+    SYM_DUAL_CC,
+    SYM_DUAL_CA,
+    SYM_DUAL_SER,
+    SYM_DUAL_ANTI,
 };
 extern const struct font sym_font;          /* glyph code = SYM_x */
 extern const int8_t sym_label[][3][2];       /* [SYM_x - 1][terminal] = x, y of the probe number */

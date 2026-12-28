@@ -256,7 +256,7 @@ uint32_t ct_ind_charge(uint8_t channel, uint8_t pin1, uint8_t arm_us, uint16_t m
 }
 
 /* ---- gate charge pulses (curve.c) ----
- * Rh of a probe (high impedance before and after) drives high for a number of 48 MHz ticks: the level first,
+ * Rh of a probe (high impedance before and after) drives high or low for a number of 48 MHz ticks: the level first,
  * then single mode register writes, so pulses well below 1 us are possible. The level is set here because
  * apply() leaves the output latch of high-impedance pins alone. */
 void ct_pulse_init(void)
@@ -269,12 +269,12 @@ void ct_pulse_init(void)
     TC_CR1 = 1;
 }
 
-void ct_gate_pulse(uint8_t id, uint16_t ticks)
+void ct_gate_pulse(uint8_t id, int high, uint16_t ticks)
 {
     const struct vpin *p = &r_pins[2 * id + 1];
     volatile uint32_t *m = &GP_MODE(p->port);
     uint32_t hiz = *m | 3u << 2 * p->pin, on = hiz ^ (3u ^ (uint32_t)MODE_OUT) << 2 * p->pin;
-    GP_BSC(p->port) = 1u << p->pin;
+    GP_BSC(p->port) = high ? 1u << p->pin : 1u << (p->pin + 16);
     int quiet = ticks < 4800;                           /* short pulses: the 1 kHz tick must not stretch them */
     if (quiet)
         __asm volatile("cpsid i" ::: "memory");
