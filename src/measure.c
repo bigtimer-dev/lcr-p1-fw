@@ -11,6 +11,7 @@
 #include "uart.h"
 #include "font.h"
 #include "adjust.h"
+#include "curve.h"
 
 void measure_init(void)
 {
@@ -139,6 +140,8 @@ int measure_run(void)
     }
     describe(&result);                          /* may measure more (diode leakage): before the relay */
     prof("describe");
+    curve_run();                                /* n-channel enhancement MOSFET: Id(Vgs) */
+    prof("curve");
     R_DDR_set(0);
     R_PORT_set(0);
     ADC_PORT_set(0);

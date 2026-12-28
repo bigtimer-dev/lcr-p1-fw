@@ -10,13 +10,14 @@
 #include "ct_hal.h"
 #include "measure.h"
 #include "adjust.h"
+#include "curve.h"
 #include "ir.h"
 #include "sym.h"
 #include "board.h"
 #include "lcd.h"
 #include "uart.h"
 
-#define VERSION   "1.2"
+#define VERSION   "1.2-fet"
 #define IDLE_OFF_MS (nv_off_min() * 60000u)   /* 1, 3 (default), 10 or 30 min: hold ZENER 2 s */
 #define LOWBAT_MV 3300          /* as stock: switch off at or below this */
 
@@ -65,8 +66,11 @@ static void bat_icon(void)
     lcd_fill(x + 2 + f, y + 2, w - 4 - f, h - 4, C_BLACK);
 }
 
+static int no_header;                          /* a symbol result or curve uses the whole screen */
+
 static void header(void)
 {
+    no_header = 0;
     lcd_fill(0, 0, LCD_W, LCD_H, C_BLACK);
     lcd_text((LCD_W - lcd_text_width("LCR-P1", &font24)) / 2, 2, "LCR-P1", &font24, C_ACCENT, C_BLACK);
     lcd_text((LCD_W - lcd_text_width("open fw " VERSION, &font16)) / 2, 26, "open fw " VERSION, &font16,
@@ -117,8 +121,6 @@ static void enter_bootloader(void)
     __asm volatile("msr msp, %0\n bx %1" : : "r"(sp), "r"(pc));
 }
 
-static int no_header;                          /* a symbol result used the whole screen */
-
 /* symbol results: title at the top, the symbol with probe numbers at its terminals, values below */
 static void sym_screen(const char *title, uint8_t sym, const uint8_t *pins, int npins)
 {
@@ -154,6 +156,7 @@ static uint32_t zener_read(void)
     while (g_ms - t0 < 3000) {                  /* settled: two readings 100 ms apart within 0.1 % */
         delay_ms(100);
         wdt_feed();
+        adc_vref_update(adc_raw(ADC_CH_REF, 16) / 16);      /* with the boost's load on the supply */
         uint32_t raw = adc_raw(ADC_CH_ZENER, 16) / 16;
         mv = raw * 10 * adc_vref_mv / 4096;
         uprintf("#Z %u %u\r\n", mv, raw);
@@ -422,6 +425,9 @@ static void show_result(int found, uint32_t ms)
         }
         for (; i < r->n && y <= LCD_H - 16; i++, y += 16)
             lcd_text(4, y, r->line[i], &font16, C_WHITE, C_BLACK);
+        const struct cpoint *p;
+        if (curve_points(&p))
+            lcd_text(4, 112, "ZENER: curve", &font16, C_LABEL, C_BLACK);
         return;
     }
     if (n) {
@@ -460,6 +466,73 @@ static void show_result(int found, uint32_t ms)
     }
     fmt(line, sizeof line, "Vcc %u.%03uV%s", measure_vcc() / 1000, measure_vcc() % 1000, measure_ref_ok() ? "" : "?");
     lcd_text(4, 112, line, &font16, C_DIM, C_BLACK);
+}
+
+/* transfer curve of the MOSFET just tested: Id 0..7.5 mA (10 pixels per mA) over the part of Vgs where the
+   current rises; below it Vgs at 250 uA, where data sheets specify V_GS(th) */
+static void curve_screen(void)
+{
+    enum { X0 = 18, W = 106, Y0 = 92, H = 75 };
+    const struct cpoint *p;
+    char b[17];
+    int n = curve_points(&p), a = 0, e = 0;
+    lcd_fill(0, 0, LCD_W, LCD_H, C_BLACK);
+    no_header = 1;
+    while (a < n - 1 && p[a].ua < 100)
+        a++;
+    while (e < n - 1 && p[e].ua < p[n - 1].ua * 95u / 100)
+        e++;
+    int lo = p[a].mv > 200 ? (p[a].mv - 100) / 100 * 100 : 0, hi = (p[e].mv + 149) / 100 * 100;
+    if (hi - lo < 400)
+        hi = lo + 400;
+    int span = hi - lo, grid = span <= 600 ? 100 : span <= 1500 ? 200 : 500;
+    lcd_text(0, 0, "mA", &font16, C_LABEL, C_BLACK);
+    lcd_text(40, 0, "Id(Vgs)", &font16, C_ACCENT, C_BLACK);
+    for (int v = (lo + grid - 1) / grid * grid; v <= hi; v += grid)
+        lcd_fill(X0 + (v - lo) * (W - 1) / span, Y0 - H, 1, H, C_DIM);
+    for (int ma = 2; ma <= 6; ma += 2) {
+        lcd_fill(X0, Y0 - 10 * ma, W, 1, C_DIM);
+        fmt(b, sizeof b, "%d", ma);
+        lcd_text(6, Y0 - 10 * ma - 8, b, &font16, C_LABEL, C_BLACK);
+    }
+    lcd_fill(X0, Y0 - H, 1, H + 1, C_LABEL);
+    lcd_fill(X0, Y0, W, 1, C_LABEL);
+    int prev = -1;
+    for (int x = 0, i = 0; x < W; x++) {
+        int v = lo + x * span / (W - 1);
+        while (i < n - 1 && p[i + 1].mv < v)
+            i++;
+        if (v < p[0].mv || i >= n - 1)
+            continue;
+        int dv = p[i + 1].mv - p[i].mv, di = p[i + 1].ua - p[i].ua;
+        int y = Y0 - 1 - (p[i].ua + (dv ? di * (v - p[i].mv) / dv : 0)) / 100;
+        if (y < Y0 - H)
+            y = Y0 - H;
+        if (prev < 0)
+            prev = y;
+        int top = y < prev ? y : prev, bot = y < prev ? prev : y;
+        lcd_fill(X0 + x, top, 2, bot - top + 2 > Y0 - top ? Y0 - top : bot - top + 2, C_WHITE);
+        prev = y;
+    }
+    fmt(b, sizeof b, "%u.%u", lo / 1000, lo % 1000 / 100);
+    lcd_text(X0 - 8, 95, b, &font16, C_LABEL, C_BLACK);
+    fmt(b, sizeof b, "%u.%uV", hi / 1000, hi % 1000 / 100);
+    lcd_text(LCD_W - lcd_text_width(b, &font16), 95, b, &font16, C_LABEL, C_BLACK);
+    unsigned v250 = curve_vgs_at(250);
+    if (v250) {
+        fmt(b, sizeof b, "250uA: %u.%02uV", v250 / 1000, v250 % 1000 / 10);
+        lcd_text(4, 112, b, &font16, C_ACCENT, C_BLACK);
+    }
+}
+
+/* serial #V: the curve as "#V <Vgs mV> <Id uA>" lines */
+static void curve_print(void)
+{
+    const struct cpoint *p;
+    int n = curve_points(&p);
+    for (int i = 0; i < n; i++)
+        uprintf("#V %u %u\r\n", p[i].mv, p[i].ua);
+    uprintf("#V end %d points, Vgs(250uA)=%u mV\r\n", n, curve_vgs_at(250));
 }
 
 /* IR mode (slide switch): the screen shows the last decoded remote code */
@@ -531,6 +604,7 @@ int main(void)
 
     int relay_on = 0, page = 0, redraw = 1, low = 0, shown = 0, c_test = 0, cmd_len = 0;
     char cmd[12];
+    int curve_next = 0;                         /* a MOSFET result is shown: ZENER shows its curve */
     int last_t = -1, last_z = -1, last_m = -1, last_r = -1;
     uint32_t last_s = ~0u, idle = g_ms;
     uint32_t raw[NROWS];
@@ -559,11 +633,11 @@ int main(void)
             continue;
         }
         if (last_m == 1) {                      /* back from IR mode */
-            page = 0, redraw = 1, shown = 0;
+            page = 0, redraw = 1, shown = 0, curve_next = 0;
             last_m = -1;                        /* logs "mode normal" below */
         }
         if ((ev == KEY_TEST && key_zener_down()) || c_test == 2) {   /* ZENER held + TEST: self-adjust */
-            c_test = 0;
+            c_test = 0, curve_next = 0;
             page = 0, header();
             int n = adjust_run(&adj_ui);
             char b[17];
@@ -578,20 +652,27 @@ int main(void)
                 page = 0, redraw = 1, header();
             lcd_fill(0, 45, LCD_W, LCD_H - 45, C_BLACK);
             if (no_header)
-                header(), no_header = 0;
+                header();
             lcd_text(4, 56, "probing...", &font16, C_LABEL, C_BLACK);
             uint32_t t0 = g_ms;
             int found = measure_run();
             show_result(found, g_ms - t0);
+            const struct cpoint *cp;
+            curve_next = curve_points(&cp) > 0;
             nv_autosave();                      /* CompOffset follows the cap measurements */
             redraw = 0, last_t = last_z = last_r = last_m = -2;     /* keep the result on screen */
             shown = 1;
             beep(found ? 60 : 20);
         } else if (ev == KEY_ZENER_LONG) {
             settings();
+            curve_next = 0;
             idle = g_ms;
             page = 0, redraw = 1, shown = 0;
             continue;
+        } else if (ev == KEY_ZENER && curve_next) {
+            beep(20);
+            curve_screen();                     /* ZENER once more: Zener mode as usual */
+            curve_next = 0;
         } else if (ev == KEY_ZENER) {
             beep(20);
             idle = zener_mode();
@@ -633,6 +714,7 @@ int main(void)
             last_s = s;
             for (unsigned i = 0; i < NROWS; i++)
                 raw[i] = adc_raw(adc_rows[i].ch, 32) / 32;
+            adc_vref_update(raw[1]);            /* REF row */
             uint32_t bat = raw[0] * 2 * adc_vref_mv / 4096;
             uprintf("#A t=%u bat=%umV", s, bat);
             for (unsigned i = 0; i < NROWS; i++)
@@ -691,7 +773,7 @@ int main(void)
             else if (k == 'U')
                 enter_bootloader();             /* returns only without an LCR-P1 bootloader */
             else if (k == 'A')
-                page = !page, redraw = 1, shown = 0, uprintf("#A page %d\r\n", page);
+                page = !page, redraw = 1, shown = 0, curve_next = 0, uprintf("#A page %d\r\n", page);
 #ifdef CT_DEBUG
             else if (k == 'E' && arg <= 15) {   /* ADC sampling instant scan (sets the ESR timing) */
                 relay(1);                       /* probes free */
@@ -701,6 +783,8 @@ int main(void)
                 uprintf("#E end\r\n");
             }
 #endif
+            else if (k == 'V')
+                curve_print();
             else if (k == 'D')
                 probe_diag();
             else if (k == 'G')

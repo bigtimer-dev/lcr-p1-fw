@@ -21,7 +21,7 @@ Version 1.2 runs on the meter and measures with ComponentTester's algorithms:
 | capacitors | pF to mF, with **ESR** (from 10 nF) and leakage current |
 | diodes | forward voltage, anti-parallel pairs |
 | BJTs | NPN / PNP, pinout, hFE, Iceo |
-| FETs | pinout, gate threshold (Vth) |
+| FETs | pinout, gate threshold (Vth); n-channel enhancement MOSFETs: transfer curve Id(Vgs) up to about 7 mA |
 | inductors | from about 20 µH, when the coil is below 2 kΩ (shown with its resistance) |
 | IR remotes | mode switch on IR: NEC, Samsung32, Sony 12/15/20, RC5, Gree/Kelvinator AC |
 | Zener diodes | ZENER key: K-A-A socket, 0.1 to 33 V (boost open voltage ~37 V), ~5 mA |
@@ -40,6 +40,7 @@ charge and discharge).
 - **ZENER** (press and release): Zener screen for the K-A-A socket. **TEST** measures: the boost converter
   is switched on until the reading settles (up to 3 s), then off again; Vz is shown ("open" above 33 V,
   "short" below 0.1 V). ZENER goes back. On the meter: 5.1 V Zener 5.005 V, 12 V Zener 11.98 V.
+- **ZENER on an n-MOSFET result** ("ZENER: curve"): the transfer curve; ZENER again goes on to the Zener screen.
 - **ZENER held + TEST**: self-adjustment. Short all three probes and press TEST, then remove the short and
   press TEST. The values are stored in flash and survive firmware updates. ZENER cancels.
 - **ZENER held 2 s, then released** (no TEST in between): settings, auto power-off after 1, 3 (default),
@@ -60,6 +61,18 @@ timer delays are replaced by GPIO writes timed against the measured sampling ins
 (`#E`, debug build), and the result is computed from the full voltage divider instead of upstream's
 small-ESR approximation (with 2 kΩ in series: 1913 Ω instead of 504 Ω). Low ESR readings agree with a
 DE-5000 at 10 kHz; near 0 Ω repeated readings vary by about 0.1 Ω.
+
+### MOSFET transfer curve
+
+This fork adds Id(Vgs) of n-channel enhancement MOSFETs (`src/curve.c`). The gate is charged through its 470 kΩ
+resistor in pulses from 0.1 µs up; between the pulses it floats and gate and drain are read at rest. Id follows
+from the drop over the drain's 680 Ω resistor, so it ends at about 7 mA: the curve shows the region around the
+threshold, not the power range, and Vds falls along the 680 Ω load line. The bottom line gives Vgs at 250 µA, the
+current at which many data sheets specify V_GS(th). `#V` prints the points. Checked in the emulator only
+(30 pF to 3 nF gates, within a few mV of the model), **not on a meter yet**.
+
+The battery and Zener readings now use the ADC full scale derived from the 2.5 V reference instead of the fixed
+4.94 V of the stock firmware.
 
 ### Inductors
 
@@ -90,6 +103,7 @@ USB serial, 115200 8N1. The meter logs events and the ADC once a second (`#A ...
 | `#T` | run a test (result as `#R` lines) |
 | `#J` | self-adjustment (`T` / `Z` over serial stand for TEST / ZENER) |
 | `#N` | print the adjustment values |
+| `#V` | MOSFET curve of the last test (`#V <Vgs mV> <Id µA>`) |
 | `#A` | ADC status page on/off (Zener mode logs `#Z <mV> <raw>`) |
 | `#?` | status line |
 | `#S<n>`, `#P<n>` | ADC sample time code for measurements / fast polls |

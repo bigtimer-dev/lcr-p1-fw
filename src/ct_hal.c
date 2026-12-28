@@ -255,6 +255,44 @@ uint32_t ct_ind_charge(uint8_t channel, uint8_t pin1, uint8_t arm_us, uint16_t m
     return sts & 2 ? ticks | ovf << 16 : UINT32_MAX;
 }
 
+/* ---- gate charge pulses (curve.c) ----
+ * Rh of a probe (high impedance before and after) drives high for a number of 48 MHz ticks: the level first,
+ * then single mode register writes, so pulses well below 1 us are possible. The level is set here because
+ * apply() leaves the output latch of high-impedance pins alone. */
+void ct_pulse_init(void)
+{
+    TC_CR1 = 0;
+    TC_CCER = 0;
+    TC_PSC = 0;
+    TC_ARR = 0xFFFF;
+    TC_EGR = 1;
+    TC_CR1 = 1;
+}
+
+void ct_gate_pulse(uint8_t id, uint16_t ticks)
+{
+    const struct vpin *p = &r_pins[2 * id + 1];
+    volatile uint32_t *m = &GP_MODE(p->port);
+    uint32_t hiz = *m | 3u << 2 * p->pin, on = hiz ^ (3u ^ (uint32_t)MODE_OUT) << 2 * p->pin;
+    GP_BSC(p->port) = 1u << p->pin;
+    int quiet = ticks < 4800;                           /* short pulses: the 1 kHz tick must not stretch them */
+    if (quiet)
+        __asm volatile("cpsid i" ::: "memory");
+    uint16_t t0 = (uint16_t)TC_CNT;
+    *m = on;
+    while ((uint16_t)((uint16_t)TC_CNT - t0) < ticks)
+        ;
+    *m = hiz;
+    if (quiet)
+        __asm volatile("cpsie i" ::: "memory");
+}
+
+void ct_pulse_end(void)
+{
+    TC_CR1 = 0;
+    TC_STS = 0;
+}
+
 /* ---- ESR (cap.c MeasureESR) ----
  * Upstream samples the voltage at the cap in the middle of a 2-4 us current pulse via Rl, timed to the AVR
  * ADC clock. Here: sample code 0 ends its sampling ESR_KS delay-loop runs after the start command (measured

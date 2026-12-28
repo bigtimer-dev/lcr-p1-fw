@@ -149,7 +149,7 @@ class Board:
         self.first_pa8 = None
         self.writes = 0
         self.kr = []
-        self.adc = {8: 1700, 0: 2035, 2: 0}     # raw codes; ch8 1700 = 4.10 V battery, ch0 2.5 V ref at 5.02 V
+        self.adc = {8: 1673, 0: 2035, 2: 0}     # raw codes; ch0 2.5 V ref -> full scale 5.02 V, ch8 1673 = 4.10 V battery
         self.us = 0
         self.v_nodes, self.t_nodes, self.g_nodes = None, 0, [0, 0, 0]
         self.dut = {}                           # {(probe_a, probe_b): ohms}, probes 0..2
@@ -804,7 +804,7 @@ check('status rows drawn', bd.lcd.count(0xFFFF, 48, 112) > 100 and bd.lcd.count(
 
 s = uart_text()
 check('ADC readout over serial: battery 4.10 V, raw codes per channel',
-      '#A ' in s and 'bat=4100mV' in s and 'BAT=1700' in s and 'REF=2035' in s, s[-200:])
+      '#A ' in s and 'bat=4101mV' in s and 'BAT=1673' in s and 'REF=2035' in s, s[-200:])
 check('ADC: sample time code 14 on ch8 (settles from 470k), rank 1 = selected channel', (bd.reg.get(0x40020810, 0) & 15) == 14)
 check('first battery reading after power-on skipped (no icon, no % yet)', '#B' not in s and bd.lcd.count(0x8C33, 4, 18) == 0, s[-200:])
 run_ms(1200)
@@ -813,10 +813,10 @@ bd.lcd.png(os.path.join(OUTDIR, 'screen_bat.png'))
 check('battery shown on page 0', bd.lcd.count(0x8C33, 112, 128) > 30)
 check('battery icon in the header (grey at 92 %), logged', bd.lcd.count(0x8C33, 4, 18) > 30 and '#B 92%' in s, s[-300:])
 
-if LOWBAT:                                              # second pass: battery drops to 3.13 V
+if LOWBAT:                                              # second pass: battery drops to 3.19 V
     bd.adc[8] = 1300
     run_ms(4000)
-    check('3.13 V for < 5 s: still on', bd.pin('A', 8) == 1)
+    check('3.19 V for < 5 s: still on', bd.pin('A', 8) == 1)
     run_ms(3000)
     s = uart_text()
     check('low battery: relay released, latch released, logged', bd.pin('A', 8) == 0 and bd.pin('B', 3) == 0
@@ -1018,6 +1018,96 @@ def ir_tests():
     s = uart_text()
     check('back to normal mode from IR', 'mode normal' in s, s)
 
+# --- transfer curve Id(Vgs) of n-channel MOSFETs (src/curve.c)
+def key_zener():
+    bd.set_in('F', 7, 0); run_ms(100); bd.set_in('F', 7, 1); run_ms(400)
+
+
+def curve():
+    uart_text(); send(b'#V\n'); run_ms(900)
+    s = uart_text()
+    pts = [tuple(int(x) for x in l.split()[1:3]) for l in s.splitlines() if l.startswith('#V ') and 'end' not in l]
+    end = [l for l in s.splitlines() if l.startswith('#V end')]
+    return pts, int(end[0].split('=')[1].split()[0]) if end else None
+
+
+def model_id(vgs, vth, K):
+    """Id (uA) of the square-law model on the 680 Ohm load line (pins 22 / 20 Ohm)"""
+    lo, hi = 0.0, bd.vdrive
+    for _ in range(50):                                 # Vds where the FET takes what the load line gives
+        vds = (lo + hi) / 2
+        ov = max(0.0, vgs - vth)
+        i = K * (ov * vds - vds * vds / 2) if vds < ov else K / 2 * ov * ov
+        if i * (680 + 22 + 20) > bd.vdrive - vds:
+            hi = vds
+        else:
+            lo = vds
+    return i * 1e6
+
+
+def curve_tests():
+    for name, (g, d, s), vth, K, cgs, cgd in (('1 nF gate', (0, 1, 2), 2.0, 0.5, 1e-9, 200e-12),
+                                              ('small, 2N7000-like', (1, 2, 0), 2.1, 0.2, 30e-12, 5e-12),
+                                              ('power, 3 nF gate', (2, 0, 1), 1.6, 20, 3e-9, 600e-12)):
+        out, _ = measure({}, devs=[('NMOS', g, d, s, {'vth': vth, 'K': K})], caps={(g, s): cgs, (g, d): cgd})
+        r = result(out)
+        pts, v250 = curve()
+        if os.environ.get('DUMP'):
+            print(name, r, v250, [(v, i, round(model_id(v / 1000, vth, K))) for v, i in pts])
+        check(f'curve {name}: {len(pts)} points, sorted, from off to fully on', r[:1] == ['N-MOSFET enh']
+              and len(pts) >= 12 and pts == sorted(pts, key=lambda p: p[0]) and pts[0][1] < 50 and pts[-1][1] > 6500, (r, pts))
+        # error across the curve: distance in Vgs between a point and the model (5 mV = 4 ADC codes)
+        err = []
+        for v, i in pts:
+            if 100 < i < 6000:
+                err.append(min((abs(dv) for dv in range(-60, 61)
+                                if model_id((v + dv - 1) / 1000, vth, K) <= i <= model_id((v + dv + 1) / 1000, vth, K)), default=99))
+        check(f'curve {name}: {len(err)} points between 0.1 and 6 mA, within 8 mV of the model (worst {max(err, default=99)})',
+              len(err) >= 5 and max(err) <= 8, (err, pts))
+        want = vth + math.sqrt(2 * 250e-6 / K)
+        check(f'curve {name}: Vgs at 250 uA = {v250} mV, model {want * 1000:.0f}', v250 and abs(v250 - want * 1000) <= 10)
+        tag = name.split()[0].strip(',')
+        bd.lcd.png(os.path.join(OUTDIR, f'screen_fet_{tag}.png'))
+        check('curve: gate left discharged, probes shorted again', bd.pin('B', 3) == 0 and max(bd.v_nodes) < 0.05, bd.v_nodes)
+        key_zener()
+        s1 = uart_text()
+        bd.lcd.png(os.path.join(OUTDIR, f'screen_curve_{tag}.png'))
+        check('ZENER on the MOSFET result shows the curve, not Zener mode', 'zener mode' not in s1
+              and bd.lcd.count(0xFFFF, 17, 93) > 100 and bd.lcd.count(0xB47F, 112, 128) > 50, s1[-200:])
+    key_zener()
+    check('ZENER again: Zener mode, boost off', 'zener mode' in uart_text() and bd.pin('F', 6) == 0)
+    key_zener(); run_ms(1200)                           # back on the start screen
+    s1 = uart_text()
+    check('ZENER leaves Zener mode', 'zener off' in s1, s1[-200:])
+    n_red = bd.lcd.count(0xF800, 4, 18)
+    bd.adc[8] = 1400                                    # 3.43 V: the icon turns red
+    run_ms(2500)
+    check('battery icon still updated after Zener mode', n_red == 0 and bd.lcd.count(0xF800, 4, 18) > 20)
+    bd.adc[8] = 1673
+    run_ms(2500)
+    out, _ = measure({}, devs=[('PMOS', 2, 0, 1, {'vth': 1.5})], caps={(2, 1): 1e-9, (2, 0): 200e-12})
+    check('P-MOSFET: no curve', curve()[0] == [])
+    out, _ = measure({(0, 1): 1000})
+    check('resistor after a MOSFET: no stale curve', curve()[0] == [])
+    # full scale follows the reference: 4.99 V as seen on a meter (REF 2047)
+    bd.adc[0] = 2047
+    run_ms(2500)
+    s1 = uart_text()
+    check('battery uses the full scale from the 2.5 V reference', 'REF=2047' in s1 and 'bat=4077mV' in s1, s1[-200:])
+    bd.adc[0] = 0
+    run_ms(2500)
+    s1 = uart_text()
+    check('implausible reference: last full scale kept', 'REF=0 ' in s1 and 'bat=4077mV' in s1, s1[-200:])
+    bd.adc[0] = 2035
+    bd.devs, bd.caps, bd.dut, bd.v_nodes = [], {}, {}, None
+    run_ms(1500); uart_text()
+
+
+if os.environ.get('CURVE_ONLY'):
+    curve_tests()
+    print(f'{len(fails)} failed' if fails else 'curve tests passed')
+    sys.exit(1 if fails else 0)
+
 if os.environ.get('IR_ONLY'):
     ir_tests()
     sys.exit(0)
@@ -1078,6 +1168,7 @@ vth = [l for l in r if l.startswith('Vth')]
 check('P-MOSFET G3 D1 S2: pinout, V_th about -1.6 V, body diode', r[:2] == ['P-MOSFET enh', '1D 2S 3G'] and vth
       and -1.9 < num(vth[0]) < -1.4 and any(l.startswith('D 1>2') for l in r), r)
 bd.devs = []
+curve_tests()
 
 # --- adjustment values: flash store + self-adjustment (#J)
 check('boot: no stored adjustment -> defaults', '#N defaults' in boot_log, boot_log[-300:])
@@ -1247,7 +1338,7 @@ uart_text()
 bd.adc[8] = 0
 run_ms(7000)
 check('implausible battery reading does not switch off', bd.pin('A', 8) == 1)
-bd.adc[8] = 1700
+bd.adc[8] = 1673
 run_ms(1100)
 uart_text()
 
