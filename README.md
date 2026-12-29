@@ -27,7 +27,22 @@ The photos show a real meter with the first build of this fork (1.2-fet).
 *Screens of 1.3.1, rendered by the emulator test (modelled parts, not measurements).* Details, limits and what has been
 checked on a meter: [Curves](#curves-this-fork).
 
-### Flash it
+### Flash it on Windows
+
+No build tools needed. Uses PowerShell, which is part of Windows 10 and 11.
+
+1. Put `flash.bat` and `flash.ps1` from [`windows/`](windows) and one firmware `.bin` in the same folder.
+2. Connect the meter by USB. Switch it off, hold **ZENER**, then press **TEST** (update mode).
+3. Double-click `flash.bat`. It checks the image, finds the port and asks before it writes.
+
+`Update successful` means done. If the transfer breaks off, enter update mode again and repeat: FNIRSI's bootloader is not
+touched. If no port is found, use a USB cable with data lines and install WCH's CH340 driver
+([CH341SER](https://www.wch-ic.com/downloads/CH341SER_EXE.html)).
+
+FNIRSI's own `BootTool.exe` sends the same data and takes these images too. It is FNIRSI's and is not distributed here: get it
+with their firmware download; it needs the [.NET 6 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/6.0) (x64).
+
+### Build and flash on Linux
 
 ```sh
 sudo apt install git make gcc-arm-none-eabi binutils-arm-none-eabi python3
@@ -38,10 +53,8 @@ cd lcr-p1-linux
 PYTHONPATH=app python3 -m lcrp1 flash ../lcr-p1-fork/build/lcrp1-fw.bin
 ```
 
-Before the last command: meter on USB, hold **ZENER** and press **TEST**. On Windows this works in WSL2 with the port passed
-through by [usbipd-win](https://github.com/dorssel/usbipd-win): `usbipd bind --busid <id>` once as administrator, then
-`usbipd attach --wsl --busid <id>` each time the meter is switched on. Download FNIRSI's stock firmware first if you may want
-to go back. At your own risk.
+Meter in update mode before the last command. Download FNIRSI's stock firmware first if you may want to go back. At your own
+risk.
 
 ---
 
