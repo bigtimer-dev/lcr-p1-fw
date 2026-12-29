@@ -20,6 +20,7 @@
 #include "variables.h"
 #include "functions.h"
 #include "curve.h"
+#include "uart.h"
 extern volatile uint32_t g_ms;               /* board.h (its KEY_* names clash with common.h) */
 void wdt_feed(void);
 
@@ -206,8 +207,12 @@ static int run_diode(uint8_t a, uint8_t c, struct cpoint *m, struct cpoint *out)
              : k == 1 ? vc * 10 / (int32_t)(R_LOW * 10 + NV.RiL)
              : (vcc - va) * 10 / (int32_t)(R_LOW * 10 + NV.RiH);
         wdt_feed();
-        if (i[k] < 1 || v[k] < 0)
+        if (v[k] < 0 && !k)                                 /* noise: a large Schottky has some 10 mV here */
+            v[k] = 0;
+        if (i[k] < 1 || v[k] < 0) {
+            uprintf("#V diode %u>%u: point %d implausible, %d uV %d uA\r\n", a + 1, c + 1, k, v[k], i[k]);
             return 0;
+        }
         l[k] = log2_q10((uint32_t)i[k]);
         m[k].mv = (uint16_t)(v[k] / 1000), m[k].ua = (uint16_t)i[k];
     }

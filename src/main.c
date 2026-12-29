@@ -18,7 +18,7 @@
 #include "lcd.h"
 #include "uart.h"
 
-#define VERSION   "1.3"
+#define VERSION   "1.3.1"
 #define FORK      "neutrin0ton fork"
 #define IDLE_OFF_MS (nv_off_min() * 60000u)   /* 1, 3 (default), 10 or 30 min: hold ZENER 2 s */
 #define LOWBAT_MV 3300          /* as stock: switch off at or below this */
@@ -600,7 +600,7 @@ static void curve_screen(void)
     lcd_text(0, 112, b, &font16, C_ACCENT, C_BLACK);
 }
 
-/* ZENER held on the curve screen: this part becomes the reference for the next ones (again: forget it) */
+/* ZENER held 1 s on the curve screen: this part becomes the reference for the next ones (again: forget it) */
 static void curve_reference(void)
 {
     int on = curve_ref_toggle();
@@ -692,6 +692,7 @@ int main(void)
 
     int relay_on = 0, page = 0, redraw = 1, low = 0, shown = 0, c_test = 0, cmd_len = 0;
     char cmd[12];
+    int last_found = 0;
     int curve_next = 0;                         /* 1: result with a curve shown, ZENER draws it; 2: curve shown */
     int last_t = -1, last_z = -1, last_m = -1, last_r = -1;
     uint32_t last_s = ~0u, idle = g_ms;
@@ -743,16 +744,17 @@ int main(void)
                 header();
             lcd_text(4, 56, "probing...", &font16, C_LABEL, C_BLACK);
             uint32_t t0 = g_ms;
-            int found = measure_run();
+            int found = last_found = measure_run();
             show_result(found, g_ms - t0);
             curve_next = curve_kind() != CURVE_NONE;
             nv_autosave();                      /* CompOffset follows the cap measurements */
             redraw = 0, last_t = last_z = last_r = last_m = -2;     /* keep the result on screen */
             shown = 1;
             beep(found ? 60 : 20);
-        } else if (ev == KEY_ZENER_LONG && curve_next == 2) {
+        } else if (curve_next == 2 && key_zener_hold(1000)) {    /* at 1 s, still held */
             curve_reference();
             beep(40);
+            idle = g_ms;
         } else if (ev == KEY_ZENER_LONG) {
             settings();
             curve_next = 0;
@@ -761,8 +763,14 @@ int main(void)
             continue;
         } else if (ev == KEY_ZENER && curve_next == 1) {
             beep(20);
-            curve_screen();                     /* ZENER once more: Zener mode as usual */
+            curve_screen();
             curve_next = 2;
+        } else if (ev == KEY_ZENER && curve_next == 2) {    /* back to the result, never on to the boost */
+            beep(20);
+            uart_quiet = 1;                     /* already reported */
+            show_result(last_found, 0);
+            uart_quiet = 0;
+            curve_next = 1;
         } else if (ev == KEY_ZENER) {
             beep(20);
             curve_next = 0;

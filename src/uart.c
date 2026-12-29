@@ -124,8 +124,12 @@ static void vfmt(struct sink *k, const char *f, va_list ap)
     }
 }
 
+int uart_quiet;
+
 void uprintf(const char *f, ...)
 {
+    if (uart_quiet)
+        return;
     struct sink k = {0, 0};
     va_list ap;
     va_start(ap, f);

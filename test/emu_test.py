@@ -1086,7 +1086,16 @@ def curve_tests():
         check('ZENER on the MOSFET result shows the curve, not Zener mode', 'zener mode' not in s1
               and bd.lcd.count(0xFFFF, 17, 93) > 100 and bd.lcd.count(0xB47F, 112, 128) > 50, s1[-200:])
     key_zener()
-    check('ZENER again: Zener mode, boost off', 'zener mode' in uart_text() and bd.pin('F', 6) == 0)
+    s1 = uart_text()
+    check('ZENER again: back to the result, not Zener mode, nothing reported twice', 'zener mode' not in s1 and '#R' not in s1
+          and bd.lcd.count(0xFFFF, 19, 63) > 150 and bd.lcd.count(0x8C33, 112, 128) > 50, s1[-200:])
+    key_zener()
+    bd.set_in('F', 7, 0); run_ms(800); bd.set_in('F', 7, 1); run_ms(400)
+    s1 = uart_text()
+    check('ZENER held too short for a reference: result, still not Zener mode', 'zener mode' not in s1 and '#V ref' not in s1, s1)
+    measure({})
+    key_zener()
+    check('ZENER on a result without a curve: Zener mode, boost off', 'zener mode' in uart_text() and bd.pin('F', 6) == 0)
     key_zener(); run_ms(1200)                           # back on the start screen
     s1 = uart_text()
     check('ZENER leaves Zener mode', 'zener off' in s1, s1[-200:])
@@ -1111,8 +1120,10 @@ def curve_tests():
 
     # reference: hold ZENER on the curve screen, then compare the next part
     def hold_zener():
-        bd.set_in('F', 7, 0); run_ms(2300); bd.set_in('F', 7, 1); run_ms(400)
-        return uart_text()
+        bd.set_in('F', 7, 0); run_ms(1300)
+        s = uart_text()                                 # acts while still held
+        bd.set_in('F', 7, 1); run_ms(400)
+        return s + ('RELEASE ' + x if 'mode' in (x := uart_text()) else '')
 
     def nmos(vth):
         out, _ = measure({}, devs=[('NMOS', 0, 1, 2, {'vth': vth})], caps={(0, 2): 1e-9, (0, 1): 200e-12})
@@ -1120,7 +1131,7 @@ def curve_tests():
         return bd.lcd.count(0xB47F, 17, 93)
     check('reference: first curve alone', nmos(2.0) == 0)
     s1 = hold_zener()
-    check('ZENER held on the curve: reference saved, no settings', '#V reference saved' in s1 and 'settings' not in s1, s1)
+    check('ZENER held on the curve: reference saved, no settings', '#V reference saved' in s1 and 'settings' not in s1 and 'RELEASE' not in s1, s1)
     n = nmos(2.1)
     bd.lcd.png(os.path.join(OUTDIR, 'screen_curve_ref.png'))
     check('next MOSFET: reference drawn in the accent colour', n > 60, n)

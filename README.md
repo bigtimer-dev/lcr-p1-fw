@@ -1,7 +1,51 @@
-# LCR-P1 open firmware, neutrin0ton fork
+# LCR-P1 firmware, neutrin0ton fork
 
-Fork of [bigtimer-dev/lcr-p1-fw](https://github.com/bigtimer-dev/lcr-p1-fw) (version 1.2) with curves for MOSFETs and
-diodes, comparison of parts and a cat at start-up. The text below is upstream's unless marked otherwise.
+Open firmware for the FNIRSI LCR-P1 component tester that also draws **curves**: Id(Vgs) of MOSFETs and I(V) of diodes.
+Fork of [bigtimer-dev/lcr-p1-fw](https://github.com/bigtimer-dev/lcr-p1-fw) 1.2, whose author wrote the firmware this
+builds on.
+
+| | |
+|---|---|
+| ![FS2KM-12 in the socket](docs/img/fs2km-socket.jpg) | ![Curve of the FS2KM-12](docs/img/fs2km-curve.jpg) |
+| Mitsubishi FS2KM-12, 600 V n-MOSFET | its curve on the meter: 3.01 V at 250 µA |
+| ![Curve of a 10N65](docs/img/10n65-curve.jpg) | ![SBL2045CT in the socket](docs/img/sbl2045ct-socket.jpg) |
+| a 10N65 class MOSFET: 2.92 V at 250 µA | SBL2045CT, dual Schottky: 0.197 V / 0.195 V |
+
+The photos show a real meter with the first build of this fork (1.2-fet).
+
+### What this fork adds
+
+- transfer curve of n- and p-channel enhancement MOSFETs, up to about 7 mA
+- Vth at 250 µA, as many data sheets specify it
+- curves and symbols of single and dual diodes
+- comparing parts: store one curve as reference, see the next part against it with the difference in mV
+- battery and Zener readings scaled by the 2.5 V reference
+- a cat at start-up
+
+![Screens of version 1.3.1](docs/img/screens.png)
+
+*Screens of 1.3.1, rendered by the emulator test (modelled parts, not measurements).* Details, limits and what has been
+checked on a meter: [Curves](#curves-this-fork).
+
+### Flash it
+
+```sh
+sudo apt install git make gcc-arm-none-eabi binutils-arm-none-eabi python3
+git clone https://github.com/neutrin0ton/lcr-p1-fork.git
+git clone https://github.com/bigtimer-dev/lcr-p1-linux.git
+make -C lcr-p1-fork
+cd lcr-p1-linux
+PYTHONPATH=app python3 -m lcrp1 flash ../lcr-p1-fork/build/lcrp1-fw.bin
+```
+
+Before the last command: meter on USB, hold **ZENER** and press **TEST**. On Windows this works in WSL2 with the port passed
+through by [usbipd-win](https://github.com/dorssel/usbipd-win): `usbipd bind --busid <id>` once as administrator, then
+`usbipd attach --wsl --busid <id>` each time the meter is switched on. Download FNIRSI's stock firmware first if you may want
+to go back. At your own risk.
+
+---
+
+*From here on this is the upstream README, with this fork's changes worked in.*
 
 Replacement firmware for the **FNIRSI LCR-P1** component tester, written from scratch. The plan is to bring
 the measurement algorithms of Markus Reschke's ComponentTester (the refined successor of Karl-Heinz
@@ -67,8 +111,8 @@ DE-5000 at 10 kHz; near 0 Ω repeated readings vary by about 0.1 Ω.
 
 ### Curves (this fork)
 
-**ZENER** on a result that offers it ("ZENER: curve") draws the curve (`src/curve.c`); ZENER again goes on to the
-Zener screen.
+**ZENER** on a result that offers it ("ZENER: curve") draws the curve (`src/curve.c`), ZENER again goes
+back to the result. The Zener screen opens from the start screen or any result without that hint (e.g. empty socket).
 
 - **MOSFETs** (enhancement, n- and p-channel): Id(Vgs). The gate is charged through its 470 kΩ resistor in pulses
   from 0.1 µs up; between the pulses it floats and gate and drain are read at rest. Id follows from the drop over
@@ -80,7 +124,7 @@ Zener screen.
   anti-parallel pairs. The squares are the three measured points (about 10 µA, 3 mA, 6 mA); the line between
   them is calculated (V = a log I + b I + c). The title is a guess from the forward voltage: Schottky/Ge below
   0.45 V, silicon below 1 V, LED from 1.5 V.
-- **Comparing parts**: hold ZENER 2 s on the curve screen to store the curve as reference; the next parts of the
+- **Comparing parts**: hold ZENER 1 s on the curve screen to store the curve as reference; the next parts of the
   same kind are drawn over it (reference in purple) with the difference in mV at 250 µA (diodes: 1 mA). Hold it
   again on the same curve to forget it. The reference is lost at power-off.
 

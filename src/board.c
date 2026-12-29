@@ -195,6 +195,14 @@ int key_test_down(void) { return !gpio_get(PIN_KEY_TEST); }
 int key_zener_down(void) { return !gpio_get(PIN_KEY_ZENER); }
 int mode_ir(void) { return gpio_get(PIN_MODE_IR); }
 
+int key_zener_hold(unsigned ms)
+{
+    if (!st_zener || z_chord || g_ms - t_zdown < ms)
+        return 0;
+    z_chord = 1;                                /* used up: nothing on release */
+    return 1;
+}
+
 int key_poll(void)
 {
     uint32_t now = g_ms;

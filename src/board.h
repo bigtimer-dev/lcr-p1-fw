@@ -26,6 +26,7 @@ void beep_poll(void);
 /* keys: debounced; events for the main loop */
 enum { KEY_NONE, KEY_TEST, KEY_TEST_LONG, KEY_ZENER, KEY_ZENER_LONG };
 int key_poll(void);
+int key_zener_hold(unsigned ms);         /* 1 once ZENER (alone) has been held that long; its release is then no event */
 int key_test_down(void);
 int key_zener_down(void);
 int mode_ir(void);
